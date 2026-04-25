@@ -1,0 +1,435 @@
+{
+  "name": "Holiday Recommender — MVP Costing Workflow",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "nodes": [
+    {
+      "id": "sticky-setup",
+      "name": "Setup Instructions",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        80,
+        -300
+      ],
+      "parameters": {
+        "content": "## 🌍 Holiday Recommender MVP Workflow\n\n### Credentials Needed\n1. **SerpAPI** (required) → https://serpapi.com\n2. **Google AI Studio** (optional when fallback mode is enough) → https://aistudio.google.com/apikey\n\nAdd credentials in **Settings → Credentials** before activating.\n\n### Sample POST\n```json\n{\n  \"checkIn\": \"2026-07-01\",\n  \"checkOut\": \"2026-07-10\",\n  \"travelers\": 2,\n  \"origin\": \"Dallas, TX\",\n  \"region\": \"Europe\",\n  \"travelType\": \"cultural\",\n  \"budgetMin\": 1000,\n  \"budgetMax\": 4000,\n  \"flightClass\": \"economy\",\n  \"currency\": \"USD\"\n}\n```",
+        "height": 420,
+        "width": 520,
+        "color": 5
+      },
+      "typeVersion": 1
+    },
+    {
+      "id": "sticky-flow",
+      "name": "MVP Flow",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        640,
+        -300
+      ],
+      "parameters": {
+        "content": "## 🤖 Execution Flow\n\n1. Validate user payload and normalize preferences\n2. Use SerpAPI tools for:\n   - destinations\n   - hotels\n   - flights\n3. Return top 5 recommendations with per-trip cost\n\n### Output\n`recommendations[]` with destination, hotel estimate, flight estimate, and total trip cost.",
+        "height": 320,
+        "width": 460,
+        "color": 7
+      },
+      "typeVersion": 1
+    },
+    {
+      "id": "node-webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "position": [
+        80,
+        280
+      ],
+      "webhookId": "holiday-recommender-main",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "holiday-recommender",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": false,
+          "allowedOrigins": "*"
+        }
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "node-input-validator",
+      "name": "Input Validator",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        360,
+        280
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const body = $input.first().json || {};\n\nconst name = (body.name || 'Traveler').toString().trim();\nconst startDate = body.startDate || body.checkIn || null;\nconst endDate = body.endDate || body.checkOut || null;\nconst departureCity = (body.departureCity || body.origin || 'New York').toString().trim();\nconst region = body.region ? String(body.region).trim() : null;\nconst travelType = body.travelType ? String(body.travelType).trim().toLowerCase() : null;\nconst flightClass = (body.flightClass || 'economy').toString().trim().toLowerCase();\nconst currency = (body.currency || 'USD').toString().trim().toUpperCase();\n\nconst travelers = Number.isFinite(Number(body.travelers)) && Number(body.travelers) > 0\n  ? Math.round(Number(body.travelers))\n  : 1;\n\nconst budgetMin = Number.isFinite(Number(body.budgetMin)) ? Number(body.budgetMin) : null;\nconst budgetMax = Number.isFinite(Number(body.budgetMax)) ? Number(body.budgetMax) : null;\n\nlet interests = Array.isArray(body.interests)\n  ? body.interests.map((v) => String(v).trim().toLowerCase()).filter(Boolean)\n  : (body.interests ? [String(body.interests).trim().toLowerCase()] : []);\n\nif (!interests.length && travelType) interests = [travelType];\n\nlet preferredDestinations = Array.isArray(body.preferredDestinations)\n  ? body.preferredDestinations.map((v) => String(v).trim()).filter(Boolean)\n  : (body.preferredDestinations ? [String(body.preferredDestinations).trim()] : []);\n\nif (!preferredDestinations.length && region) preferredDestinations = [region];\n\nlet nights = 7;\nif (startDate && endDate) {\n  const start = new Date(startDate);\n  const end = new Date(endDate);\n  if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {\n    const ms = end.getTime() - start.getTime();\n    if (ms >= 0) nights = Math.max(1, Math.ceil(ms / (1000 * 60 * 60 * 24)));\n  }\n}\n\nconst dateText = startDate && endDate ? `${startDate} to ${endDate}` : 'Flexible dates';\nconst interestText = interests.length ? interests.join(', ') : 'General leisure';\nconst preferredText = preferredDestinations.length ? preferredDestinations.join(', ') : 'No specific destination provided';\nconst budgetText = budgetMin !== null && budgetMax !== null\n  ? `${currency} ${budgetMin}-${budgetMax} per traveler`\n  : (budgetMax !== null ? `${currency} up to ${budgetMax} per traveler` : 'Flexible budget');\n\nconst userRequest = [\n  `Plan a holiday for ${name}.`,\n  `Interests: ${interestText}`,\n  `Travel type: ${travelType || 'general'}`,\n  `Preferred destinations/region: ${preferredText}`,\n  `Travel window: ${dateText}`,\n  `Departure city: ${departureCity}`,\n  `Travelers: ${travelers}`,\n  `Estimated nights: ${nights}`,\n  `Budget: ${budgetText}`,\n  `Flight class: ${flightClass}`,\n  `Currency: ${currency}`,\n  '',\n  'TASKS:',\n  '1. Use \"Search Holiday Destinations\" to identify strong location options matching travel type and region.',\n  '2. Use \"Search Hotels\" for nightly hotel pricing within budget range.',\n  '3. Use \"Search Flights\" for round-trip flight pricing from departure city in requested class.',\n  '4. Return exactly 5 recommendations with total trip cost.'\n].join('\\n');\n\nconst sessionId = (body.sessionId ? String(body.sessionId).trim() : '')\n  || `${name}-${departureCity}-${startDate || 'flex'}-${endDate || 'flex'}-${travelers}-${currency}`\n      .toLowerCase()\n      .replace(/\\s+/g, '-');\n\nreturn [{\n  json: {\n    sessionId,\n    name,\n    interests,\n    preferredDestinations,\n    region,\n    travelType,\n    startDate,\n    endDate,\n    departureCity,\n    travelers,\n    nights,\n    budgetMin,\n    budgetMax,\n    flightClass,\n    currency,\n    requestedAt: new Date().toISOString(),\n    userRequest\n  }\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "node-ai-agent",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "onError": "continueRegularOutput",
+      "position": [
+        680,
+        280
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.userRequest }}",
+        "options": {
+          "systemMessage": "# Role\nYou are an AI travel planner and trip-cost estimator.\n\n# Available Tools\n- Search Holiday Destinations\n- Search Hotels\n- Search Flights\n\n# Hard Rules\n1. You MUST use all 3 tools.\n2. Return exactly 5 different destinations.\n3. Costs must be realistic and based on tool output.\n4. Prices must use the user's requested currency.\n5. Total trip cost is for all travelers.\n\n# Cost Formula\nFor each destination:\n- hotelTotal = hotelEstimatePerNight * nights * roomsNeeded\n- flightTotal = flightEstimateRoundTrip * travelers\n- totalTripCost = hotelTotal + flightTotal\n- roomsNeeded = ceil(travelers / 2)\n\n# Output Contract\nReturn ONLY one valid JSON object in this exact shape:\n{\n  \"recommendations\": [\n    {\n      \"destination\": \"City or region\",\n      \"country\": \"Country\",\n      \"description\": \"Why it matches the traveler preferences\",\n      \"highlights\": [\"Highlight 1\", \"Highlight 2\", \"Highlight 3\"],\n      \"bestTimeToVisit\": \"Month range\",\n      \"hotelEstimatePerNight\": \"Currency amount\",\n      \"flightEstimateRoundTrip\": \"Currency amount\",\n      \"costBreakdown\": {\n        \"travelers\": 2,\n        \"nights\": 7,\n        \"roomsNeeded\": 1,\n        \"hotelTotal\": \"Currency amount\",\n        \"flightTotal\": \"Currency amount\"\n      },\n      \"totalTripCost\": \"Currency amount\",\n      \"matchScore\": 92,\n      \"sourceEvidence\": [\"short source note 1\", \"short source note 2\"]\n    }\n  ]\n}"
+        }
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "node-gemini-llm",
+      "name": "Google Gemini",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "position": [
+        520,
+        560
+      ],
+      "parameters": {
+        "modelName": "gemini-2.0-flash",
+        "options": {
+          "temperature": 0.2,
+          "maxOutputTokens": 8192
+        }
+      },
+      "credentials": {
+        "googlePalmApi": {
+          "id": "credential-id",
+          "name": "Google AI Studio"
+        }
+      },
+      "typeVersion": 1
+    },
+    {
+      "id": "node-buffer-memory",
+      "name": "Buffer Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "position": [
+        760,
+        560
+      ],
+      "parameters": {
+        "contextWindowLength": 8
+      },
+      "typeVersion": 1.3
+    },
+    {
+      "id": "node-search-destinations",
+      "name": "Search Holiday Destinations",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "position": [
+        1040,
+        40
+      ],
+      "parameters": {
+        "url": "https://serpapi.com/search",
+        "method": "GET",
+        "sendQuery": true,
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "serpApi",
+        "toolDescription": "Use this first. Search for best destinations based on interests, preferred destinations, and season/date window.",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "engine",
+              "value": "google"
+            },
+            {
+              "name": "q",
+              "value": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('destination_query', 'Google query for finding top destinations that match interests, dates, and preferred places', 'string') }}"
+            },
+            {
+              "name": "num",
+              "value": "10"
+            },
+            {
+              "name": "hl",
+              "value": "en"
+            },
+            {
+              "name": "gl",
+              "value": "us"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "serpApi": {
+          "id": "credential-id",
+          "name": "SerpAPI Credential"
+        }
+      },
+      "typeVersion": 4.2
+    },
+    {
+      "id": "node-search-hotels",
+      "name": "Search Hotels",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "position": [
+        1040,
+        220
+      ],
+      "parameters": {
+        "url": "https://serpapi.com/search",
+        "method": "GET",
+        "sendQuery": true,
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "serpApi",
+        "toolDescription": "Get nightly hotel rates for a destination. Prefer mid-range 3 to 4 star hotels with realistic per-night prices in USD.",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "engine",
+              "value": "google_hotels"
+            },
+            {
+              "name": "q",
+              "value": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('hotel_query', 'Destination + hotel budget query for nightly rates', 'string') }}"
+            },
+            {
+              "name": "check_in_date",
+              "value": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('hotel_check_in_date', 'Check-in date in YYYY-MM-DD format. Use user startDate when available.', 'string') }}"
+            },
+            {
+              "name": "check_out_date",
+              "value": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('hotel_check_out_date', 'Check-out date in YYYY-MM-DD format. Use user endDate when available.', 'string') }}"
+            },
+            {
+              "name": "hl",
+              "value": "en"
+            },
+            {
+              "name": "gl",
+              "value": "us"
+            },
+            {
+              "name": "currency",
+              "value": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('hotel_currency', 'ISO currency code from user request, for example USD, EUR, GBP', 'string') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "serpApi": {
+          "id": "credential-id",
+          "name": "SerpAPI Credential"
+        }
+      },
+      "typeVersion": 4.2
+    },
+    {
+      "id": "node-search-flights",
+      "name": "Search Flights",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "position": [
+        1040,
+        400
+      ],
+      "parameters": {
+        "url": "https://serpapi.com/search",
+        "method": "GET",
+        "sendQuery": true,
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "serpApi",
+        "toolDescription": "Get realistic round-trip flight prices in USD between departure city and destination for the requested dates.",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "engine",
+              "value": "google"
+            },
+            {
+              "name": "q",
+              "value": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('flight_query', 'Round trip flight price search query with dates and departure city', 'string') }}"
+            },
+            {
+              "name": "hl",
+              "value": "en"
+            },
+            {
+              "name": "gl",
+              "value": "us"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "serpApi": {
+          "id": "credential-id",
+          "name": "SerpAPI Credential"
+        }
+      },
+      "typeVersion": 4.2
+    },
+    {
+      "id": "node-response-formatter",
+      "name": "Response Formatter",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        980,
+        280
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const input = $input.first().json || {};\nconst raw = (input.output || '').trim();\nconst base = $items('Input Validator', 0, 0)[0]?.json || {};\n\nconst toNumber = (value) => {\n  if (typeof value === 'number' && Number.isFinite(value)) return Math.round(value);\n  if (!value) return null;\n  const text = String(value).replace(/,/g, '');\n  const matches = text.match(/\\$?\\s*(\\d+(?:\\.\\d+)?)/g);\n  if (!matches || !matches.length) return null;\n  const nums = matches.map((m) => Number(m.replace(/[^\\d.]/g, ''))).filter((n) => Number.isFinite(n));\n  if (!nums.length) return null;\n  return Math.round(nums.reduce((a, b) => a + b, 0) / nums.length);\n};\n\nconst currency = (base.currency || 'USD').toString().toUpperCase();\nconst symbols = { USD: '$', EUR: '€', GBP: '£', INR: '₹', AED: 'AED ', CAD: 'C$' };\nconst money = (n) => {\n  const amount = Math.max(0, Math.round(Number(n) || 0));\n  const prefix = symbols[currency] || `${currency} `;\n  return `${prefix}${amount}`;\n};\n\nconst travelers = Number(base.travelers) > 0 ? Number(base.travelers) : 1;\nconst nights = Number(base.nights) > 0 ? Number(base.nights) : 7;\nconst roomsNeeded = Math.max(1, Math.ceil(travelers / 2));\n\nconst fallbackCatalog = {\n  beach: [\n    { destination: 'Bali', country: 'Indonesia', hotel: 160, flight: 900, highlights: ['Beach clubs', 'Sunset temples', 'Spa and wellness'] },\n    { destination: 'Phuket', country: 'Thailand', hotel: 120, flight: 850, highlights: ['Island hopping', 'Night markets', 'Seafood dining'] }\n  ],\n  adventure: [\n    { destination: 'Queenstown', country: 'New Zealand', hotel: 190, flight: 1200, highlights: ['Bungee', 'Hiking', 'Scenic flights'] },\n    { destination: 'Costa Rica', country: 'Costa Rica', hotel: 140, flight: 650, highlights: ['Zipline', 'Rainforests', 'Surfing'] }\n  ],\n  cultural: [\n    { destination: 'Kyoto', country: 'Japan', hotel: 170, flight: 950, highlights: ['Temples', 'Tea houses', 'Historic districts'] },\n    { destination: 'Rome', country: 'Italy', hotel: 180, flight: 780, highlights: ['Colosseum', 'Museums', 'Food tours'] }\n  ],\n  city: [\n    { destination: 'Singapore', country: 'Singapore', hotel: 210, flight: 980, highlights: ['Marina Bay', 'Hawker centers', 'Night safari'] },\n    { destination: 'Dubai', country: 'UAE', hotel: 220, flight: 920, highlights: ['Desert safari', 'Skyline', 'Luxury malls'] }\n  ],\n  luxury: [\n    { destination: 'Maldives', country: 'Maldives', hotel: 450, flight: 1200, highlights: ['Overwater villas', 'Private beaches', 'Diving'] },\n    { destination: 'Seychelles', country: 'Seychelles', hotel: 390, flight: 1150, highlights: ['Island resorts', 'Boat tours', 'Snorkeling'] }\n  ],\n  default: [\n    { destination: 'Barcelona', country: 'Spain', hotel: 175, flight: 740, highlights: ['City + beach', 'Architecture', 'Food scene'] },\n    { destination: 'Lisbon', country: 'Portugal', hotel: 145, flight: 690, highlights: ['Historic neighborhoods', 'Ocean views', 'Day trips'] },\n    { destination: 'Bangkok', country: 'Thailand', hotel: 110, flight: 820, highlights: ['Street food', 'Temples', 'River tours'] }\n  ]\n};\n\nconst buildFallback = () => {\n  const preferred = Array.isArray(base.preferredDestinations) ? base.preferredDestinations.slice(0, 2) : [];\n  const interestKeys = Array.isArray(base.interests) && base.interests.length ? base.interests : ['default'];\n\n  const pool = [];\n  for (const d of preferred) {\n    pool.push({ destination: d, country: 'Unknown', hotel: 180, flight: 800, highlights: ['Popular attractions', 'Local food', 'Great for your dates'] });\n  }\n  for (const key of interestKeys) {\n    const list = fallbackCatalog[key] || [];\n    for (const item of list) pool.push(item);\n  }\n  for (const item of fallbackCatalog.default) pool.push(item);\n\n  const unique = [];\n  const seen = new Set();\n  for (const item of pool) {\n    if (!seen.has(item.destination)) {\n      seen.add(item.destination);\n      unique.push(item);\n    }\n    if (unique.length >= 5) break;\n  }\n\n  return unique.map((item, idx) => {\n    const hotelTotal = item.hotel * nights * roomsNeeded;\n    const flightTotal = item.flight * travelers;\n    return {\n      destination: item.destination,\n      country: item.country,\n      description: 'Estimated recommendation generated from your preferences while live AI quota is unavailable.',\n      highlights: item.highlights,\n      bestTimeToVisit: 'Check live seasonal weather for exact dates',\n      hotelEstimatePerNight: money(item.hotel),\n      flightEstimateRoundTrip: money(item.flight),\n      costBreakdown: {\n        travelers,\n        nights,\n        roomsNeeded,\n        hotelTotal: money(hotelTotal),\n        flightTotal: money(flightTotal)\n      },\n      totalTripCost: money(hotelTotal + flightTotal),\n      matchScore: Math.max(70, 94 - idx * 4),\n      sourceEvidence: ['Fallback estimate mode enabled due LLM quota limits']\n    };\n  });\n};\n\nlet parsed;\ntry {\n  let jsonStr = raw.replace(/^\\s*```json/im, '').replace(/\\s*```\\s*$/im, '').trim();\n  const start = jsonStr.indexOf('{');\n  const end = jsonStr.lastIndexOf('}');\n  if (start !== -1 && end > start) jsonStr = jsonStr.substring(start, end + 1);\n  parsed = JSON.parse(jsonStr);\n} catch {\n  parsed = { recommendations: [] };\n}\n\nconst hasModelError = Boolean(input.error) || /429|quota|too many requests|rate limit/i.test(`${input.error || ''} ${raw}`);\nlet recommendations = (Array.isArray(parsed.recommendations) ? parsed.recommendations : [])\n  .slice(0, 5)\n  .map((rec, idx) => {\n    const hotelNightly = toNumber(rec.hotelEstimatePerNight);\n    const flightRt = toNumber(rec.flightEstimateRoundTrip);\n    const hotelTotal = hotelNightly !== null ? hotelNightly * nights * roomsNeeded : toNumber(rec.costBreakdown?.hotelTotal);\n    const flightTotal = flightRt !== null ? flightRt * travelers : toNumber(rec.costBreakdown?.flightTotal);\n    const declaredTotal = toNumber(rec.totalTripCost);\n    const computedTotal = (hotelTotal || 0) + (flightTotal || 0);\n\n    return {\n      destination: rec.destination || `Destination ${idx + 1}`,\n      country: rec.country || 'Unknown',\n      description: rec.description || 'Recommended based on your travel preferences.',\n      highlights: Array.isArray(rec.highlights) ? rec.highlights.slice(0, 4) : [],\n      bestTimeToVisit: rec.bestTimeToVisit || 'Varies by season',\n      hotelEstimatePerNight: rec.hotelEstimatePerNight || (hotelNightly !== null ? money(hotelNightly) : 'N/A'),\n      flightEstimateRoundTrip: rec.flightEstimateRoundTrip || (flightRt !== null ? money(flightRt) : 'N/A'),\n      costBreakdown: {\n        travelers,\n        nights,\n        roomsNeeded,\n        hotelTotal: hotelTotal !== null ? money(hotelTotal) : (rec.costBreakdown?.hotelTotal || 'N/A'),\n        flightTotal: flightTotal !== null ? money(flightTotal) : (rec.costBreakdown?.flightTotal || 'N/A')\n      },\n      totalTripCost: declaredTotal !== null ? money(declaredTotal) : money(computedTotal),\n      matchScore: Number.isFinite(Number(rec.matchScore)) ? Math.max(1, Math.min(100, Math.round(Number(rec.matchScore)))) : 80,\n      sourceEvidence: Array.isArray(rec.sourceEvidence) ? rec.sourceEvidence.slice(0, 3) : []\n    };\n  });\n\nif (!recommendations.length || hasModelError) {\n  recommendations = buildFallback();\n}\n\nreturn [{\n  json: {\n    name: base.name || 'Traveler',\n    departureCity: base.departureCity || 'New York',\n    region: base.region || null,\n    travelType: base.travelType || null,\n    travelers,\n    nights,\n    budgetMin: base.budgetMin ?? null,\n    budgetMax: base.budgetMax ?? null,\n    currency,\n    flightClass: base.flightClass || 'economy',\n    startDate: base.startDate || null,\n    endDate: base.endDate || null,\n    warning: hasModelError ? 'LLM quota exceeded. Returned fallback estimates.' : null,\n    recommendations,\n    generatedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "node-respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        1240,
+        280
+      ],
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "X-Powered-By",
+                "value": "Holiday-Recommender-MVP"
+              }
+            ]
+          }
+        }
+      },
+      "typeVersion": 1.1
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Input Validator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input Validator": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Response Formatter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Response Formatter": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buffer Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Holiday Destinations": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Hotels": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Flights": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "pinData": {}
+}

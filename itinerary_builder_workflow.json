@@ -1,0 +1,331 @@
+{
+  "name": "Holiday Recommender — Itinerary Builder",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "nodes": [
+    {
+      "id": "node-webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "position": [
+        80,
+        280
+      ],
+      "webhookId": "itinerary-builder-main",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "itinerary-builder",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": false,
+          "allowedOrigins": "*"
+        }
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "node-input-validator",
+      "name": "Input Validator",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        360,
+        280
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const body = $input.first().json || {};\nconst destination = (body.destination || '').toString().trim() || 'New York';\nconst startDate = body.startDate || null;\nconst endDate = body.endDate || null;\nconst interests = Array.isArray(body.interests) ? body.interests.join(', ') : (body.interests || 'General leisure').toString();\n\nlet days = 3;\nif (startDate && endDate) {\n  const start = new Date(startDate);\n  const end = new Date(endDate);\n  if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {\n    const ms = end.getTime() - start.getTime();\n    if (ms > 0) days = Math.min(14, Math.max(1, Math.ceil(ms / (1000 * 60 * 60 * 24))));\n  }\n}\n\nconst userRequest = [\n  `Destination: ${destination}`,\n  `Dates: ${startDate || 'Flexible'} to ${endDate || 'Flexible'}`,\n  `Total Days: ${days}`,\n  `Traveler Interests: ${interests}`,\n  '',\n  'TASKS:',\n  '1. Use \"Search Weather\" to check the expected weather forecast for the destination.',\n  '2. Use \"Search Local Attractions\" to find activities, landmarks, and restaurants matching the traveler\\'s interests.',\n  `3. Build a detailed ${days}-day itinerary covering morning, afternoon, and evening tasks based on the actual weather forecasts vs indoor/outdoor locations.`,\n  '4. Respond EXACTLY with the requested JSON schema representing the itinerary.'\n].join('\\n');\n\nreturn [{\n  json: {\n    destination,\n    startDate,\n    endDate,\n    days,\n    interests,\n    userRequest\n  }\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "node-ai-agent",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "onError": "continueRegularOutput",
+      "position": [
+        680,
+        280
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.userRequest }}",
+        "options": {
+          "systemMessage": "# Role\nYou are an expert travel concierge and itinerary planner.\n\n# Available Tools\n- Search Local Attractions\n- Search Weather\n\n# Rules\n1. You must use tools to find real, relevant attractions and the weather forecast.\n2. Route planning must be logical (don't suggest 3 things far apart on the same day).\n3. Use weather data intelligently (e.g., recommend indoor activities if it might rain).\n4. Return exactly one valid JSON object and nothing else.\n\n# Output Contract\nReturn ONLY JSON matching this shape:\n{\n  \"destination\": \"Name of destination\",\n  \"weatherSummary\": \"Brief high-level summary of the weather during the trip (e.g. Sunny and warm, highs in 80s). DO NOT include packing tips.\",\n  \"itinerary\": [\n    {\n      \"day\": 1,\n      \"date\": \"YYYY-MM-DD or Day 1\",\n      \"morning\": {\n        \"activity\": \"Name of place/activity\",\n        \"description\": \"Why do this and what to expect\"\n      },\n      \"afternoon\": {\n        \"activity\": \"...\",\n        \"description\": \"...\"\n      },\n      \"evening\": {\n        \"activity\": \"...\",\n        \"description\": \"...\"\n      }\n    }\n  ]\n}"
+        }
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "node-gemini-llm",
+      "name": "Google Gemini",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "position": [
+        520,
+        560
+      ],
+      "parameters": {
+        "modelName": "gemini-2.0-flash",
+        "options": {
+          "temperature": 0.3,
+          "maxOutputTokens": 8192
+        }
+      },
+      "credentials": {
+        "googlePalmApi": {
+          "id": "credential-id",
+          "name": "Google AI Studio"
+        }
+      },
+      "typeVersion": 1
+    },
+    {
+      "id": "node-buffer-memory",
+      "name": "Buffer Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "position": [
+        760,
+        560
+      ],
+      "parameters": {
+        "contextWindowLength": 8
+      },
+      "typeVersion": 1.3
+    },
+    {
+      "id": "node-search-weather",
+      "name": "Search Weather",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "position": [
+        1040,
+        40
+      ],
+      "parameters": {
+        "url": "https://serpapi.com/search",
+        "method": "GET",
+        "sendQuery": true,
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "serpApi",
+        "toolDescription": "Retrieves weather forecast for a destination using Google Weather. Use this to determine if activities should be indoors or outdoors.",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "engine",
+              "value": "google"
+            },
+            {
+              "name": "q",
+              "value": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('weather_query', 'Query like \"weather in [destination] for [dates]\"', 'string') }}"
+            },
+            {
+              "name": "hl",
+              "value": "en"
+            },
+            {
+              "name": "gl",
+              "value": "us"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "serpApi": {
+          "id": "credential-id",
+          "name": "SerpAPI Credential"
+        }
+      },
+      "typeVersion": 4.2
+    },
+    {
+      "id": "node-search-attractions",
+      "name": "Search Local Attractions",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "position": [
+        1040,
+        220
+      ],
+      "parameters": {
+        "url": "https://serpapi.com/search",
+        "method": "GET",
+        "sendQuery": true,
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "serpApi",
+        "toolDescription": "Searches for highly-rated local restaurants, museums, tours, and activities matching user interests.",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "engine",
+              "value": "google"
+            },
+            {
+              "name": "q",
+              "value": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('attractions_query', 'Query like \"Top [interests] things to do in [destination]\"', 'string') }}"
+            },
+            {
+              "name": "hl",
+              "value": "en"
+            },
+            {
+              "name": "gl",
+              "value": "us"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "serpApi": {
+          "id": "credential-id",
+          "name": "SerpAPI Credential"
+        }
+      },
+      "typeVersion": 4.2
+    },
+    {
+      "id": "node-response-formatter",
+      "name": "Response Formatter",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        980,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const input = $input.first().json || {};\nconst raw = (input.output || '').trim();\nconst base = $items('Input Validator', 0, 0)[0]?.json || {};\n\nlet parsed;\ntry {\n  let jsonStr = raw.replace(/^\\s*```json/im, '').replace(/\\s*```\\s*$/im, '').trim();\n  const start = jsonStr.indexOf('{');\n  const end = jsonStr.lastIndexOf('}');\n  if (start !== -1 && end > start) jsonStr = jsonStr.substring(start, end + 1);\n  parsed = JSON.parse(jsonStr);\n} catch {\n  parsed = {\n    destination: base.destination || \"Unknown\",\n    weatherSummary: \"Weather data unavailable off-line. Expect normal seasonal conditions.\",\n    itinerary: []\n  };\n}\n\n// Fallback generation if AI limit was hit\nif (!parsed.itinerary || !parsed.itinerary.length) {\n  const daysCount = Number(base.days) || 3;\n  parsed.itinerary = Array.from({ length: daysCount }).map((_, i) => ({\n    day: i + 1,\n    date: i === 0 && base.startDate ? base.startDate : `Day ${i + 1}`,\n    morning: {\n      activity: `Explore Central ${base.destination} Area`,\n      description: \"Grab coffee and take a walking tour of the main highlights to get your bearings.\"\n    },\n    afternoon: {\n      activity: \"Cultural Sightseeing\",\n      description: \"Visit a prominent local museum, landmark, or historical site based on what's open.\"\n    },\n    evening: {\n      activity: \"Dinner & Local Scene\",\n      description: \"Find a local restaurant and spend the evening enjoying the local ambiance.\"\n    }\n  }));\n  \n  parsed.weatherSummary = parsed.weatherSummary || \"LLM Quota Exceeded. Please verify local weather forecasts manually.\";\n}\n\nreturn [{\n  json: {\n    destination: parsed.destination,\n    weatherSummary: parsed.weatherSummary,\n    itinerary: parsed.itinerary,\n    startDate: base.startDate,\n    endDate: base.endDate,\n    generatedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "node-respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        1240,
+        420
+      ],
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "X-Powered-By",
+                "value": "Holiday-Recommender-Builder"
+              }
+            ]
+          }
+        }
+      },
+      "typeVersion": 1.1
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Input Validator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input Validator": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Response Formatter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Response Formatter": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buffer Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Weather": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Local Attractions": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "pinData": {}
+}
